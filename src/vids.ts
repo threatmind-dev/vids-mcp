@@ -61,6 +61,17 @@ export async function status(): Promise<Record<string, unknown>> {
     .catch(() => null);
   const signedIn = Boolean(account) && !/accounts\.google\.com/.test(page.url());
   const inEditor = EDITOR_PATH.test(page.url());
+  // ThreatMind patch (2026-12-07): Vids follows the Google account's language and ignores ?hl=en. With the account in
+  // another language the English labels this tool looks for are missing, so it looked "signed out" while signed in.
+  if (!signedIn && !/accounts\.google\.com/.test(page.url())) {
+    const other = await page
+      .locator('[aria-label*="@"][role="button"], a[aria-label*="@"]')
+      .first()
+      .getAttribute("aria-label", { timeout: 3000 })
+      .catch(() => null);
+    if (other)
+      return { signed_in: false, account: other.replace(/\s+/g, " ").trim(), page: page.url(), video: null, hint: NOT_ENGLISH };
+  }
   return {
     signed_in: signedIn,
     account: account?.replace(/^Google Account:\s*/, "").replace(/\s+/g, " ").trim() ?? null,
@@ -76,6 +87,8 @@ export async function status(): Promise<Record<string, unknown>> {
   };
 }
 
+const NOT_ENGLISH =
+  "Signed in, but Google Vids is showing in another language, and this tool only works with Vids in English. Ask the user to open myaccount.google.com/language in the Chrome window this tool opened, set the preferred language to English (United States), then sign out of Google and sign back in there (changing the language alone is not enough). Then check again.";
 const SIGN_IN = "Not signed in. Ask the user to sign in to their Google account, by hand, in the Chrome window this tool opened, and to keep that window open (minimized is fine). Then check again.";
 // Signed out, every Vids address ends on Google's sign-in page. Say so at once instead of waiting for buttons that never come.
 function mustBeSignedIn(page: Page): void {
@@ -296,6 +309,14 @@ async function attachFile(page: Page, panel: Locator, mode: ClipMode, file: stri
     await page.getByRole("button", { name: "Upload", exact: true }).click({ timeout: 10_000 });
   } else {
     await first.click({ timeout: 10_000 });
+    // LOCAL PATCH (ThreatMind, 2026-12-04): Vids now opens a small Drive / Photos / Upload menu from "Add video"
+    // instead of the file chooser. Press its Upload tile when that menu shows; when the tile is greyed out (Extend,
+    // seen 2026-12-04 on a Pro account), hand the file straight to the hidden file field beside it.
+    if ((await pickUploadTile(page, path)) === "direct") {
+      await pause(page, 2500);
+      await blockingAgreement(page);
+      return;
+    }
   }
   // On a fresh video of a new account a feature card ("Create videos that fit your screen") can swallow the first click,
   // so no file chooser opens: close what is in the way and press the button once more.
@@ -306,12 +327,33 @@ async function attachFile(page: Page, panel: Locator, mode: ClipMode, file: stri
     const again = page.waitForEvent("filechooser", { timeout: 10_000 });
     again.catch(() => undefined);
     await (mode === "create" && !(await first.isVisible().catch(() => false)) ? tab.getByRole("button", { name: "Add avatar or ingredients" }) : first).click({ timeout: 10_000 });
+    await pickUploadTile(page);
     picker = await again.catch(() => null);
     if (!picker) throw new Error(`Vids' "${FILE_BUTTON[mode]}" button did not open a file picker (twice). Look at the Vids tab for a card or dialog in the way.`);
   }
   await picker.setFiles(path);
   await pause(page, 2500);
   await blockingAgreement(page);
+}
+
+async function pickUploadTile(page: Page, path?: string): Promise<"clicked" | "direct" | "none"> {
+  const tile = page.getByRole("button", { name: "Upload", exact: true }).or(page.getByRole("menuitem", { name: "Upload", exact: true }));
+  for (let i = 0; i < 6; i++) {
+    const t = tile.last();
+    if (await t.isVisible().catch(() => false)) {
+      if (path && (await t.isDisabled().catch(() => false))) {
+        const input = t.locator("xpath=ancestor::span[@data-is-tooltip-wrapper][1]/preceding-sibling::input[@type='file'][1]");
+        if (await input.count()) {
+          await input.setInputFiles(path);
+          return "direct";
+        }
+      }
+      await t.click({ timeout: 5_000 }).catch(() => t.evaluate((e) => (e as HTMLElement).click()));
+      return "clicked";
+    }
+    await pause(page, 300);
+  }
+  return "none";
 }
 
 export type PrepareClip = ClipSettings & { video?: string; mode: ClipMode; prompt: string; file?: string; ingredients?: string[]; avatar?: string };
@@ -913,7 +955,7 @@ export async function listVoices(video?: string): Promise<{ name: string; descri
   await panel.getByRole("button", { name: "Change the voice" }).click();
   const dialog = page.getByRole("dialog", { name: "Select a voice" });
   await dialog.waitFor({ timeout: 15_000 });
-  const labels = await dialog.getByRole("menuitem").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""));
+  const labels = await dialog.getByRole("menuitemradio").or(dialog.getByRole("menuitem")).evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""));
   await dialog.getByRole("button", { name: "Close dialog" }).click().catch(() => dismiss(page));
   return labels
     .map((l) => l.match(/voices\.\s*(\S+) voice that is (.+?)\.\s*Press enter/))
@@ -1002,7 +1044,9 @@ async function chooseVoice(page: Page, panel: Locator, name: string): Promise<vo
   await panel.getByRole("button", { name: "Change the voice" }).click();
   const dialog = page.getByRole("dialog", { name: "Select a voice" });
   await dialog.waitFor({ timeout: 15_000 });
-  const item = dialog.getByRole("menuitem", { name: new RegExp(`\\. ${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} voice that is`, "i") }).first();
+  // Vids now marks voices as menuitemradio (was menuitem); accept both.
+  const voiceRe = new RegExp(`\\. ${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} voice that is`, "i");
+  const item = dialog.getByRole("menuitemradio", { name: voiceRe }).or(dialog.getByRole("menuitem", { name: voiceRe })).first();
   if (!(await item.count())) {
     await dialog.getByRole("button", { name: "Close dialog" }).click().catch(() => dismiss(page));
     throw new Error(`Vids has no voice called "${name}". vids_voices lists them.`);
@@ -1403,7 +1447,8 @@ async function finishWizard(page: Page, labels: string[], o: { name: string; opt
   await wizard().getByRole("textbox", { name: "Name" }).fill(o.name);
   let voice: string | undefined;
   if (o.voice) {
-    const item = wizard().getByRole("menuitem", { name: new RegExp(`\\. ${o.voice.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} voice that is`, "i") }).first();
+    const voiceRe = new RegExp(`\\. ${o.voice.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} voice that is`, "i");
+    const item = wizard().getByRole("menuitemradio", { name: voiceRe }).or(wizard().getByRole("menuitem", { name: voiceRe })).first();
     if (!(await item.count())) throw new Error(`Vids has no voice called "${o.voice}". vids_voices lists them.`);
     await item.click();
     voice = o.voice;
@@ -1535,7 +1580,7 @@ async function selectLayer(page: Page, name: string): Promise<string> {
 }
 
 async function stageSize(page: Page): Promise<{ width: number; height: number }> {
-  const label = (await page.getByRole("option", { name: /^Video size list/ }).first().getAttribute("aria-label")) ?? "";
+  const label = (await page.locator('[aria-label^="Video size list"]').first().getAttribute("aria-label")) ?? "";
   const m = label.match(/(\d+):(\d+)/);
   const [a, b] = m ? [Number(m[1]), Number(m[2])] : [16, 9];
   return a >= b ? { width: 1920, height: Math.round((1920 * b) / a) } : { width: Math.round((1920 * a) / b), height: 1920 };

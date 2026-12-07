@@ -1,5 +1,7 @@
 # Vids MCP
 
+> **ThreatMind fork.** This is [GTAI-1/vids-mcp](https://github.com/GTAI-1/vids-mcp) with fixes for changes Google made to Vids in December 2026: uploads through the new Drive / Photos / Upload menu (needed to animate a picture or continue a clip from its last frame), the voice lists, the stage size, and a clear message when Vids is not in English. All credit for the tool goes to its author.
+
 Make videos in **Google Vids** by talking to Claude. Vids MCP lets Claude Code (or another AI assistant that
 speaks MCP) drive Google Vids for you: AI video clips, long continuous shots, talking avatars, voiceovers, music,
 and putting it all together in the Vids editor.
@@ -15,7 +17,7 @@ videos use the AI allowance that comes with your Google account.
 Copy this prompt and paste it into Claude Code, Codex or Antigravity:
 
 ```text
-Set up Vids MCP from https://github.com/GTAI-1/vids-mcp for me. Install anything it needs that I don't have (Node.js 20 or newer, Google Chrome and FFmpeg), put it in my home folder, build it, and connect it to yourself as an MCP server named "vids", for every folder. Then tell me to restart you.
+Set up Vids MCP from https://github.com/threatmind-dev/vids-mcp for me. Install anything it needs that I don't have (Node.js 20 or newer, Google Chrome and FFmpeg), put it in my home folder, build it, and connect it to yourself as an MCP server named "vids", for every folder. Then tell me to restart you.
 ```
 
 It asks your permission before each step. If it needs your computer password, type that yourself.
@@ -193,7 +195,11 @@ the app.
 - **Settings** are environment variables: `VIDS_MCP_OUTPUT` (where files are saved), `VIDS_MCP_PROFILE` (the Chrome profile
   folder, by default `~/.flow-mcp/chrome-profile`, shared with Flow MCP), `VIDS_MCP_CDP_PORT` (9333), `VIDS_MCP_CHROME`
   (path to Chrome), `VIDS_MCP_HOME` (screenshots, `~/.vids-mcp`).
-- **Any account language works.** The tool shows Vids in English in its own window and leaves your account's language alone.
+- **Vids must be in English.** Vids follows your Google account's language. If your account is in another language,
+  open myaccount.google.com/language in the tool's Chrome window, set English (United States), then sign out of Google
+  and sign back in there. Changing the language alone was not enough in our tests.
+- **First picture or clip you upload:** Vids shows a notice about the rights to use images and waits until you click
+  Agree. It only appears once.
 - **AI labels.** Google puts an invisible watermark in everything it generates. Platforms ask you to label AI video, so do.
 
 ## Use at your own risk
